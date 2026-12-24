@@ -71,3 +71,39 @@ The trade-off is speed: zstd responses decode with one decompressor call per
   none exceeds 256 KiB), `test_zstd_frames_across_input_slices` and
   `test_zstd_truncated_across_input_slices` (frames that start and end on
   slice boundaries).
+
+# CVE-2026-142229 backport to httpx 0.29.0
+
+Content-Encoding layer count (allocation without limits): a response with a
+huge `Content-Encoding` header, or many `Content-Encoding` fields, was split
+into one list element per comma before any check ran, and empty or unknown
+elements never counted towards the five-decoder limit of 0fc84c9. The fix
+comes from encode/httpx commit 31bac428 (PR #3922).
+
+## Upstream commits ported
+
+| Commit | What it does | Status |
+|--------|--------------|--------|
+| 31bac428 / PR #3922 | `Response._get_content_decoder` counts the Content-Encoding layers (commas + 1 per field) before splitting the values, and raises `DecodingError("Too many Content-Encoding layers")` when there are more than five; the values are then split lazily | Applied on top of 0fc84c9 (CVE-2026-142228), see below |
+
+## Adaptation
+
+- 31bac428 was written against a tree without 0fc84c9. Here the new pre-split
+  bound sits above 0fc84c9's `MAX_CONTENT_ENCODINGS` decoder-count check,
+  which is kept. The bound uses the existing `MAX_CONTENT_ENCODINGS` (5)
+  constant instead of a literal `5`, and passes `request=self._request` like
+  the existing `DecodingError` raise in the same method. `DecodingError` was
+  already imported by 0fc84c9.
+- 0fc84c9's `test_at_most_five_content_encodings` accepted
+  `gzip, gzip, gzip, gzip, gzip, foo,` (seven list elements). Empty and
+  unknown elements now count as layers, so that header is now rejected; the
+  test's first header is trimmed to `gzip, gzip, gzip, gzip, gzip` and its
+  comment updated.
+
+## Tests
+
+- Ported from PR #3922 (the annotated version of 31bac428's test):
+  `test_content_encoding_layer_limit`.
+- Added: `test_content_encoding_layer_limit_counts_unknown_and_empty_elements`
+  (100 000 empty elements, 100 000 unknown elements, six unknown fields, six
+  empty fields), which 0fc84c9 alone did not reject.
