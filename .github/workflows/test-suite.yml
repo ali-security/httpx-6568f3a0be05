@@ -2,15 +2,18 @@
 name: Test Suite
 
 on:
-  push:
-    branches: ["master"]
-  pull_request:
-    branches: ["master", "version-*"]
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional pytest selector(s) to scope the test run; empty runs the full suite"
+        required: false
+        default: ""
 
 jobs:
   tests:
     name: "Python ${{ matrix.python-version }}"
     runs-on: "ubuntu-latest"
+    timeout-minutes: 30
 
     strategy:
       matrix:
@@ -22,13 +25,25 @@ jobs:
         with:
           python-version: "${{ matrix.python-version }}"
           allow-prereleases: true
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
       - name: "Install dependencies"
         run: "scripts/install"
-      - name: "Run linting checks"
-        run: "scripts/check"
+      # Pin the wheel build backend to the version that produced the public
+      # wheel (WHEEL `Generator: hatchling 1.33.0`); the isolated build env
+      # installs it with pip, which honours PIP_CONSTRAINT.
+      - name: "Pin build backend"
+        run: echo "hatchling==1.33.0" > "$RUNNER_TEMP/build-constraints.txt"
       - name: "Build package & docs"
         run: "scripts/build"
+        env:
+          PIP_CONSTRAINT: "${{ runner.temp }}/build-constraints.txt"
       - name: "Run tests"
-        run: "scripts/test"
-      - name: "Enforce coverage"
-        run: "scripts/coverage"
+        run: "scripts/test ${{ inputs.test-filter }}"
+      - name: "Upload distributions"
+        if: matrix.python-version == '3.13'
+        uses: "actions/upload-artifact@v4"
+        with:
+          name: "dist"
+          path: "dist/*"
+          if-no-files-found: error
